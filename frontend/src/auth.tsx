@@ -2,6 +2,8 @@ import React, { createContext, useContext, useEffect, useState, useCallback } fr
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { GoogleSignin } from "@react-native-google-signin/google-signin";
 
+import { setProductRemindersEnabled } from "./services/notificationService";
+
 export const API =
   process.env.EXPO_PUBLIC_BACKEND_URL ||
   "https://oasis-backend-ia5h.onrender.com/api";
@@ -186,6 +188,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = async () => {
     const currentToken = token;
 
+    await setProductRemindersEnabled(false).catch(() => {});
     await AsyncStorage.removeItem(TOKEN_KEY);
     setToken(null);
     setUser(null);

@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from "react";
-import { Alert, Button, Text, TextInput, View } from "react-native";
+import { Alert, Button, Platform, Switch, Text, TextInput, View } from "react-native";
 import { apiFetch } from "../../auth";
 import { colors, spacing } from "../../theme";
+import {
+  productRemindersEnabled,
+  requestNotificationPermission,
+  setProductRemindersEnabled,
+  syncProductReminders,
+} from "../../services/notificationService";
 import type { LinkedProduct } from "../../types/journal";
 
 const metrics = {
@@ -83,6 +89,9 @@ export function ProductTrialsCard({
   onObservationsChanged: () => Promise<void>;
 }) {
   const [trials, setTrials] = useState<Trial[]>([]);
+  const [loadedToken, setLoadedToken] = useState<string | null>(null);
+  const [remindersEnabled, setRemindersEnabled] = useState(false);
+  const [updatingReminders, setUpdatingReminders] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -97,13 +106,56 @@ export function ProductTrialsCard({
 
   useEffect(() => {
     setTrials([]);
+    setLoadedToken(null);
+    setRemindersEnabled(false);
     if (!token) return;
     let active = true;
     apiFetch(token, "/product-trials")
-      .then((items) => { if (active) setTrials(items || []); })
+      .then((items) => {
+        if (!active) return;
+        setTrials(items || []);
+        setLoadedToken(token);
+      })
       .catch(() => { if (active) setError("Impossible de charger les suivis produits."); });
+    productRemindersEnabled()
+      .then((enabled) => { if (active) setRemindersEnabled(enabled); })
+      .catch(() => { if (active) setError("Impossible de lire le réglage des rappels."); });
     return () => { active = false; };
   }, [token]);
+
+  useEffect(() => {
+    if (!token || loadedToken !== token || !remindersEnabled) return;
+    let active = true;
+    const reviews = trials.flatMap((trial) => {
+      const [year, month, day] = trial.started_on.split("-").map(Number);
+      return milestones.filter((milestone) => !trial.reviews[milestone]).map((milestone) => ({
+        trialId: trial.trial_id,
+        day: milestone,
+        dueDate: new Date(year, month - 1, day + milestone, 19),
+      }));
+    });
+    syncProductReminders(reviews).catch(() => {
+      if (active) setError("Impossible de programmer les rappels de bilan.");
+    });
+    return () => { active = false; };
+  }, [token, loadedToken, remindersEnabled, trials]);
+
+  const toggleReminders = async (enabled: boolean) => {
+    setUpdatingReminders(true);
+    setError("");
+    try {
+      if (enabled && !(await requestNotificationPermission())) {
+        setError("Autorisez les notifications dans les réglages de l’appareil pour recevoir les rappels.");
+        return;
+      }
+      await setProductRemindersEnabled(enabled);
+      setRemindersEnabled(enabled);
+    } catch {
+      setError("Impossible de modifier les rappels de bilan.");
+    } finally {
+      setUpdatingReminders(false);
+    }
+  };
 
   const latestMilestone = (trial: Trial) =>
     [...milestones].reverse().find((day) => day <= trial.elapsed_days);
@@ -154,6 +206,17 @@ export function ProductTrialsCard({
       )}
       <Text style={{ color: colors.textPrimary, fontSize: 18 }}>Tester un produit</Text>
       {!!error && <Text accessibilityRole="alert" style={{ color: colors.error }}>{error}</Text>}
+      {!starting && !review && Platform.OS !== "web" && (
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+          <Text style={{ color: colors.textPrimary }}>Rappels de bilan à 19 h</Text>
+          <Switch
+            accessibilityLabel="Rappels de bilan à 19 h"
+            value={remindersEnabled}
+            disabled={updatingReminders || !token || loadedToken !== token}
+            onValueChange={toggleReminders}
+          />
+        </View>
+      )}
       {!starting && !review && (
         <Button
           title="Commencer un suivi"

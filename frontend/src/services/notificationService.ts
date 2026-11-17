@@ -421,3 +421,71 @@ export async function scheduleTestNotification() {
 
   return true;
 }
+
+const PRODUCT_REMINDER_SETTING = "oasis_product_reminders";
+const PRODUCT_REMINDER_PREFIX = "oasis-product-review-";
+let productReminderQueue = Promise.resolve();
+
+function queueProductReminderUpdate(action: () => Promise<void>) {
+  const update = productReminderQueue.then(action);
+  productReminderQueue = update.catch(() => {});
+  return update;
+}
+
+export async function productRemindersEnabled() {
+  return (await AsyncStorage.getItem(PRODUCT_REMINDER_SETTING)) === "enabled";
+}
+
+export function setProductRemindersEnabled(enabled: boolean) {
+  return queueProductReminderUpdate(async () => {
+    if (enabled) {
+      await AsyncStorage.setItem(PRODUCT_REMINDER_SETTING, "enabled");
+      return;
+    }
+    await AsyncStorage.removeItem(PRODUCT_REMINDER_SETTING);
+    if (Platform.OS === "web") return;
+    const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+    await Promise.all(scheduled
+      .filter(({ identifier }) => identifier.startsWith(PRODUCT_REMINDER_PREFIX))
+      .map(({ identifier }) => Notifications.cancelScheduledNotificationAsync(identifier)));
+  });
+}
+
+export function syncProductReminders(
+  reviews: { trialId: string; day: number; dueDate: Date }[],
+) {
+  return queueProductReminderUpdate(async () => {
+    if (Platform.OS === "web" || !(await productRemindersEnabled())) return;
+    const scheduled = (await Notifications.getAllScheduledNotificationsAsync())
+      .filter(({ identifier }) => identifier.startsWith(PRODUCT_REMINDER_PREFIX));
+    const upcoming = reviews
+      .filter(({ dueDate }) => dueDate.getTime() > Date.now())
+      .sort((a, b) => a.dueDate.getTime() - b.dueDate.getTime())
+      .slice(0, 24);
+    const desired = new Map<string, Date>(upcoming.map(({ trialId, day, dueDate }) => [
+      `${PRODUCT_REMINDER_PREFIX}${trialId}-${day}-${dueDate.getTime()}`, dueDate,
+    ] as const));
+
+    for (const { identifier } of scheduled) {
+      if (desired.has(identifier)) desired.delete(identifier);
+      else await Notifications.cancelScheduledNotificationAsync(identifier);
+    }
+
+    for (const [identifier, date] of desired) {
+      if (date.getTime() <= Date.now()) continue;
+      await Notifications.scheduleNotificationAsync({
+        identifier,
+        content: {
+          title: "OASIS",
+          body: "Un bilan produit est disponible dans votre Journal.",
+          sound: "default",
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date,
+          channelId: Platform.OS === "android" ? "routine-reminders" : undefined,
+        },
+      });
+    }
+  });
+}
