@@ -149,15 +149,15 @@ export function JournalModal({
 )}
 
 <TouchableOpacity
-  testID="analyze-btn"
-  style={styles.secondaryBtn}
-  onPress={onAnalyze}
-  disabled={analyzing}
+  testID="save-journal-btn"
+  style={styles.primaryBtn}
+  onPress={onSave}
+  disabled={saving || analyzing}
 >
-  {analyzing ? (
-    <ActivityIndicator color={colors.primary} />
+  {saving ? (
+    <ActivityIndicator color="#fff" />
   ) : (
-    <Text style={styles.secondaryBtnText}>✦ Analyser ma peau (IA)</Text>
+    <Text style={styles.primaryBtnText}>Enregistrer</Text>
   )}
 </TouchableOpacity>
 
@@ -167,10 +167,10 @@ export function JournalModal({
   </Text>
 
   <Text style={styles.privacyNoticeText}>
-    Votre photo est transmise à notre fournisseur IA uniquement pour réaliser
-    l’analyse. OASIS ne conserve pas la photo après traitement ; seul le
-    résultat de l’analyse est enregistré.
-  </Text>
+  Si vous lancez une analyse, votre photo est transmise à notre
+  fournisseur IA pour la réaliser. Lorsque vous enregistrez cette
+  entrée, la photo est conservée dans votre Journal.
+</Text>
 </View>
 
 <TouchableOpacity

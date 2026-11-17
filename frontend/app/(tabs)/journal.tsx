@@ -21,6 +21,7 @@ import {
   spacing,
 } from "../../src/theme";
 
+import { ProductTrialsCard } from "../../src/components/journal/ProductTrialsCard";
 import { JournalModal } from "../../src/components/journal/JournalModal";
 import { TrackingDetailModal } from "../../src/components/skin_ai/components/TrackingDetailModal";
 import { TrackingComparisonModal } from "../../src/components/skin_ai/components/TrackingComparisonModal";
@@ -185,6 +186,8 @@ export default function Journal() {
             color={colors.textPrimary}
           />
         </Pressable>
+
+        <ProductTrialsCard token={token} products={recentProducts} />
 
         <View style={styles.learningCard}>
           <View style={styles.learningIcon}>

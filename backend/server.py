@@ -4,6 +4,7 @@ from fastapi import Security
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import ReturnDocument
 import os
 import logging
 import json
@@ -24,7 +25,7 @@ from io import BytesIO
 from PIL import Image, ImageOps
 from pathlib import Path
 from pydantic import BaseModel, Field, EmailStr
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Literal
 from datetime import datetime, timezone, timedelta, date
 from google import genai
 from google.auth.transport import requests as google_requests
@@ -447,6 +448,24 @@ class SkinTrackingRequest(BaseModel):
     
     linked_products: List[str] = Field(default_factory=list)
 
+TrialMetric = Literal["hydration", "glow", "texture", "irritation", "breakouts", "redness"]
+TRIAL_MILESTONES = (3, 7, 14, 28)
+
+
+class ProductTrialStart(BaseModel):
+    analysis_id: str = Field(min_length=1, max_length=100)
+    started_on: date
+    metric: TrialMetric
+    baseline: int = Field(ge=1, le=10)
+    baseline_routine: str = Field(min_length=1, max_length=500)
+
+
+class ProductTrialReview(BaseModel):
+    rating: int = Field(ge=1, le=10)
+    usage: Literal["regular", "occasional", "none", "unknown"]
+    routine_changed: Literal["yes", "no", "unknown"]
+
+
 class SkinAnalysisRequest(BaseModel):
     image_base64: str
 
@@ -861,6 +880,7 @@ async def delete_account(
         )
 
         # 2. Données liées au suivi peau
+        await db.product_trials.delete_many({"user_id": user_id})
         await db.skin_tracking.delete_many({
             "user_id": user_id
         })
@@ -2319,55 +2339,10 @@ async def check_monthly_selfie_limit(
     return decision.to_dict()
 
 async def get_user_ingredient_preferences(user_id: str) -> Dict[str, int]:
-    feedbacks = await db.product_feedback.find(
-        {
-            "user_id": user_id
-        },
-        {
-            "_id": 0,
-            "analysis_id": 1,
-            "overall_result": 1
-        }
-    ).to_list(length=100)
+    # Les retours portent sur la formule complète.
+    return {}
 
-    preferences = {}
 
-    for feedback in feedbacks:
-        analysis = await db.product_analyses.find_one(
-            {
-                "user_id": user_id,
-                "analysis_id": feedback.get("analysis_id")
-            },
-            {
-                "_id": 0,
-                "ingredients": 1
-            }
-        )
-
-        if not analysis:
-            continue
-
-        result = feedback.get("overall_result")
-
-        for ingredient in analysis.get("ingredients", []):
-            name = normalize_ingredient_name(
-                ingredient.get("name")
-            )
-
-            if not name:
-                continue
-
-            if name not in preferences:
-                preferences[name] = 0
-
-            if result == "improved":
-                preferences[name] += 2
-            elif result == "stable":
-                preferences[name] += 1
-            elif result == "worse":
-                preferences[name] -= 2
-
-    return preferences
 async def build_local_product_fallback(
     *,
     payload: ProductAnalysisRequest,
@@ -3614,15 +3589,49 @@ async def pending_feedback(
 
     return pending 
 @api_router.get("/oasis-learnings")
-async def oasis_learnings(
-    user=Depends(get_current_user)
-):
-    return await compute_user_learnings(
-        db=db,
-        user_id=user["user_id"]
-    )
-    
-    
+async def oasis_learnings(user=Depends(get_current_user)):
+    user_id = user["user_id"]
+    learnings = await compute_user_learnings(db=db, user_id=user_id)
+    trials = await get_user_product_trials(user_id)
+    latest_reviewed_trials = {}
+    for trial in trials:
+        if trial["reviews"]:
+            latest_reviewed_trials.setdefault(trial["analysis_id"], trial)
+
+    observations = []
+    for trial in list(latest_reviewed_trials.values())[:5]:
+        outcome = trial["outcome"]
+        observations.append({
+            "analysis_id": trial["analysis_id"],
+            "product_name": trial["product_name"],
+            "metric": trial["metric"],
+            "outcome": outcome,
+            "comparable_reviews": trial["comparable_reviews"],
+            "evidence_level": (
+                "limited" if outcome in {"improved", "worsened", "stable", "mixed"}
+                else "insufficient"
+            ),
+            "limitations": trial["limitations"],
+        })
+
+    learnings["product_observations"] = observations
+    messages = {
+        "improved": "une amélioration a été déclarée depuis le début du suivi.",
+        "worsened": "une dégradation a été déclarée depuis le début du suivi.",
+        "stable": "l’indicateur suivi est resté stable.",
+        "mixed": "les bilans montrent des résultats différents.",
+        "routine_changed": "d’autres produits ont changé pendant le suivi, ce qui empêche d’isoler sa contribution.",
+    }
+    for observation in observations:
+        message = messages.get(observation["outcome"])
+        if message:
+            text = f'{observation["product_name"]} — {message}'
+            if observation["evidence_level"] == "limited":
+                text += " D’autres facteurs peuvent expliquer cette évolution."
+            learnings["insights"].append(text)
+    return learnings
+
+
 @api_router.post("/skin/tracking")
 async def add_skin_tracking(
     payload: SkinTrackingRequest,
@@ -3751,6 +3760,121 @@ async def recent_products(user=Depends(get_current_user)):
     ).sort("created_at", -1).limit(10)
 
     return await cursor.to_list(length=10)
+
+def summarize_product_trial(trial):
+    reviews = trial.get("reviews", {})
+    comparable_by_date = {
+        review["recorded_at"].date(): review["rating"] - trial["baseline"]
+        for review in reviews.values()
+        if review["usage"] == "regular"
+        and review["routine_changed"] == "no"
+    }
+    comparable = list(comparable_by_date.values())
+    # Un changement signalé à un bilan limite aussi la comparaison avec J0.
+    if any(review["routine_changed"] == "yes" for review in reviews.values()):
+        outcome = "routine_changed"
+    elif len(comparable) < 2 or len(comparable) != len(reviews):
+        outcome = "insufficient_evidence"
+    else:
+        direction = -1 if trial["metric"] in {"irritation", "breakouts", "redness"} else 1
+        changes = [delta * direction for delta in comparable]
+        if all(change > 0 for change in changes):
+            outcome = "improved"
+        elif all(change < 0 for change in changes):
+            outcome = "worsened"
+        elif all(change == 0 for change in changes):
+            outcome = "stable"
+        else:
+            outcome = "mixed"
+    limitations = []
+    if any(review["routine_changed"] == "yes" for review in reviews.values()):
+        limitations.append("routine_changed")
+    if any(review["routine_changed"] == "unknown" for review in reviews.values()):
+        limitations.append("routine_change_unknown")
+    if any(review["usage"] != "regular" for review in reviews.values()):
+        limitations.append("regular_usage_not_confirmed")
+    if len(comparable) < 2:
+        limitations.append("too_few_comparable_reviews")
+    elapsed = (now_utc().date() - date.fromisoformat(trial["started_on"])).days
+    return {
+        **{key: value for key, value in trial.items() if key not in {"_id", "user_id"}},
+        "elapsed_days": elapsed,
+        "outcome": outcome,
+        "comparable_reviews": len(comparable),
+        "limitations": limitations,
+    }
+
+
+@api_router.post("/product-trials", status_code=201)
+async def start_product_trial(payload: ProductTrialStart, user=Depends(get_current_user)):
+    user_id = user["user_id"]
+    if payload.started_on > now_utc().date():
+        raise HTTPException(422, "La date de début ne peut pas être dans le futur.")
+    if not payload.baseline_routine.strip():
+        raise HTTPException(422, "Indiquez votre routine de départ.")
+    product = await db.product_analyses.find_one(
+        {"user_id": user_id, "analysis_id": payload.analysis_id},
+        {"product_name": 1},
+    )
+    if not product:
+        raise HTTPException(404, "Produit introuvable.")
+    trial = {
+        "trial_id": uuid.uuid4().hex,
+        "user_id": user_id,
+        "analysis_id": payload.analysis_id,
+        "product_name": product.get("product_name") or "Produit analysé",
+        "started_on": payload.started_on.isoformat(),
+        "metric": payload.metric,
+        "baseline": payload.baseline,
+        "baseline_routine": payload.baseline_routine.strip(),
+        "reviews": {},
+        "created_at": now_utc(),
+    }
+    await db.product_trials.insert_one(trial)
+    return summarize_product_trial(trial)
+
+
+async def get_user_product_trials(user_id: str):
+    trials = await db.product_trials.find(
+        {"user_id": user_id}, {"_id": 0}
+    ).sort("created_at", -1).to_list(length=50)
+    return [summarize_product_trial(trial) for trial in trials]
+
+
+@api_router.get("/product-trials")
+async def list_product_trials(user=Depends(get_current_user)):
+    return await get_user_product_trials(user["user_id"])
+
+
+@api_router.put("/product-trials/{trial_id}/reviews/{day}")
+async def save_product_trial_review(
+    trial_id: str, day: int, payload: ProductTrialReview, user=Depends(get_current_user)
+):
+    if day not in TRIAL_MILESTONES:
+        raise HTTPException(422, "Échéance de bilan invalide.")
+    selector = {"trial_id": trial_id, "user_id": user["user_id"]}
+    trial = await db.product_trials.find_one(selector)
+    if not trial:
+        raise HTTPException(404, "Suivi introuvable.")
+    if summarize_product_trial(trial)["elapsed_days"] < day:
+        raise HTTPException(409, "Ce bilan n’est pas encore disponible.")
+    previous_review = trial.get("reviews", {}).get(str(day))
+    recorded_at = previous_review["recorded_at"] if previous_review else now_utc()
+    updated = await db.product_trials.find_one_and_update(
+        selector,
+        {"$set": {f"reviews.{day}": {**payload.model_dump(), "recorded_at": recorded_at}}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if not updated:
+        raise HTTPException(404, "Suivi introuvable.")
+    return summarize_product_trial(updated)
+
+
+@api_router.delete("/product-trials/{trial_id}", status_code=204)
+async def delete_product_trial(trial_id: str, user=Depends(get_current_user)):
+    await db.product_trials.delete_one({"trial_id": trial_id, "user_id": user["user_id"]})
+    return Response(status_code=204)
+
 
 @api_router.delete("/skin/tracking/{tracking_id}")
 async def delete_skin_tracking(

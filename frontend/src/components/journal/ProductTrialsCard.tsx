@@ -1,0 +1,212 @@
+import React, { useEffect, useState } from "react";
+import { Alert, Button, Text, TextInput, View } from "react-native";
+import { apiFetch } from "../../auth";
+import { colors, spacing } from "../../theme";
+import type { LinkedProduct } from "../../types/journal";
+
+const metrics = {
+  hydration: "Hydratation",
+  glow: "Éclat",
+  texture: "Texture",
+  irritation: "Irritation",
+  breakouts: "Boutons",
+  redness: "Rougeurs",
+};
+
+const milestones = [3, 7, 14, 28] as const;
+const usageOptions = {
+  regular: "Régulièrement",
+  occasional: "Parfois",
+  none: "Pas utilisé",
+  unknown: "Je ne sais pas",
+};
+const changeOptions = { yes: "Oui", no: "Non", unknown: "Je ne sais pas" };
+const outcomes: Record<string, string> = {
+  improved: "Amélioration déclarée depuis le début du suivi.",
+  worsened: "Dégradation déclarée depuis le début du suivi.",
+  stable: "Indicateur stable dans les bilans.",
+  mixed: "Les bilans montrent des résultats différents.",
+  routine_changed: "Votre routine a changé pendant le suivi. La contribution de ce produit reste indéterminée.",
+  insufficient_evidence: "Il faut davantage de bilans comparables pour dégager une tendance.",
+};
+
+type Metric = keyof typeof metrics;
+type Day = (typeof milestones)[number];
+type Usage = keyof typeof usageOptions;
+type RoutineChange = keyof typeof changeOptions;
+type Trial = {
+  trial_id: string;
+  product_name: string;
+  started_on: string;
+  metric: Metric;
+  baseline: number;
+  baseline_routine: string;
+  elapsed_days: number;
+  outcome: string;
+  reviews: Partial<Record<Day, { rating: number; usage: Usage; routine_changed: RoutineChange }>>;
+};
+
+function Choices<T extends string>({
+  options, value, onSelect,
+}: {
+  options: Record<T, string>;
+  value: T | null;
+  onSelect: (value: T) => void;
+}) {
+  return (
+    <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
+      {(Object.keys(options) as T[]).map((key) => (
+        <Button key={key} title={options[key]} disabled={value === key} onPress={() => onSelect(key)} />
+      ))}
+    </View>
+  );
+}
+
+export function ProductTrialsCard({
+  token, products,
+}: {
+  token: string | null;
+  products: LinkedProduct[];
+}) {
+  const [trials, setTrials] = useState<Trial[]>([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [product, setProduct] = useState("");
+  const [date, setDate] = useState("");
+  const [routine, setRoutine] = useState("");
+  const [metric, setMetric] = useState<Metric>("hydration");
+  const [rating, setRating] = useState("");
+  const [review, setReview] = useState<{ trial: Trial; day: Day } | null>(null);
+  const [usage, setUsage] = useState<Usage | null>(null);
+  const [changed, setChanged] = useState<RoutineChange | null>(null);
+
+  useEffect(() => {
+    setTrials([]);
+    if (!token) return;
+    let active = true;
+    apiFetch(token, "/product-trials")
+      .then((items) => { if (active) setTrials(items || []); })
+      .catch(() => { if (active) setError("Impossible de charger les suivis produits."); });
+    return () => { active = false; };
+  }, [token]);
+
+  const validRating = /^(?:[1-9]|10)$/.test(rating);
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Une erreur est survenue.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <View style={{ padding: spacing.md, gap: spacing.sm, backgroundColor: colors.surface }}>
+      <Text style={{ color: colors.textPrimary, fontSize: 18 }}>Tester un produit</Text>
+      {!!error && <Text accessibilityRole="alert" style={{ color: colors.error }}>{error}</Text>}
+      {!starting && !review && (
+        <Button
+          title="Commencer un suivi"
+          disabled={busy || !products.length}
+          onPress={() => { setRating(""); setStarting(true); }}
+        />
+      )}
+      {!products.length && <Text style={{ color: colors.textSecondary }}>Analysez un produit pour commencer.</Text>}
+      {starting && (
+        <>
+          <Text style={{ color: colors.textPrimary }}>Quel produit avez-vous introduit ?</Text>
+          {products.map((item) => (
+            <Button key={item.analysis_id} title={item.product_name} disabled={product === item.analysis_id} onPress={() => setProduct(item.analysis_id)} />
+          ))}
+          <Text style={{ color: colors.textPrimary }}>Date de première utilisation</Text>
+          <TextInput value={date} onChangeText={setDate} placeholder="AAAA-MM-JJ" accessibilityLabel="Date de première utilisation" style={{ color: colors.textPrimary }} />
+          <Text style={{ color: colors.textPrimary }}>Indicateur à suivre</Text>
+          <Choices options={metrics} value={metric} onSelect={setMetric} />
+          <Text style={{ color: colors.textPrimary }}>Routine avant l’introduction</Text>
+          <TextInput value={routine} onChangeText={setRoutine} placeholder="Produits déjà utilisés ou aucune routine" accessibilityLabel="Routine avant l’introduction" maxLength={500} style={{ color: colors.textPrimary }} />
+        </>
+      )}
+      {review && (
+        <>
+          <Text style={{ color: colors.textPrimary }}>{review.trial.product_name} · J{review.day}</Text>
+          <Text style={{ color: colors.textPrimary }}>Avez-vous utilisé le produit depuis le début du suivi ?</Text>
+          <Choices options={usageOptions} value={usage} onSelect={setUsage} />
+          <Text style={{ color: colors.textPrimary }}>D’autres produits ont-ils changé depuis le début du suivi ?</Text>
+          <Choices options={changeOptions} value={changed} onSelect={setChanged} />
+        </>
+      )}
+      {(starting || review) && (
+        <>
+          <Text style={{ color: colors.textPrimary }}>
+            {starting ? "Notez votre peau avant l’introduction" : metrics[review!.trial.metric]} · de 1 (faible) à 10 (élevé)
+          </Text>
+          <TextInput value={rating} onChangeText={setRating} keyboardType="number-pad" accessibilityLabel="Note de 1 à 10" maxLength={2} style={{ color: colors.textPrimary }} />
+          <Button
+            title="Enregistrer"
+            disabled={busy || !validRating || (starting ? !product || !routine.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(date) : !usage || !changed)}
+            onPress={() => run(async () => {
+              if (starting) {
+                const trial: Trial = await apiFetch(token, "/product-trials", {
+                  method: "POST",
+                  body: JSON.stringify({ analysis_id: product, started_on: date, metric, baseline: Number(rating), baseline_routine: routine }),
+                });
+                setTrials((current) => [trial, ...current]);
+                setStarting(false);
+                setProduct("");
+                setDate("");
+                setRoutine("");
+              } else if (review) {
+                const updated: Trial = await apiFetch(token, `/product-trials/${review.trial.trial_id}/reviews/${review.day}`, {
+                  method: "PUT",
+                  body: JSON.stringify({ rating: Number(rating), usage, routine_changed: changed }),
+                });
+                setTrials((current) => current.map((item) => item.trial_id === updated.trial_id ? updated : item));
+                setReview(null);
+              }
+            })}
+          />
+          <Button title="Annuler" disabled={busy} onPress={() => { setStarting(false); setReview(null); }} />
+        </>
+      )}
+      {!starting && !review && trials.map((trial) => (
+        <View key={trial.trial_id} style={{ gap: spacing.xs }}>
+          <Text style={{ color: colors.textPrimary }}>{trial.product_name} · depuis le {trial.started_on}</Text>
+          <Text style={{ color: colors.textSecondary }}>{metrics[trial.metric]} au départ · {trial.baseline}/10</Text>
+          <Text style={{ color: colors.textSecondary }}>{trial.baseline_routine}</Text>
+          <Text style={{ color: colors.textSecondary }}>{outcomes[trial.outcome]}</Text>
+          {["improved", "worsened", "stable", "mixed"].includes(trial.outcome) && (
+            <Text style={{ color: colors.textSecondary }}>D’autres facteurs peuvent expliquer cette évolution.</Text>
+          )}
+          {milestones.map((day) => (
+            <Button
+              key={day}
+              title={trial.reviews[day] ? `J${day} · ${trial.reviews[day]?.rating}/10` : `Bilan J${day}`}
+              disabled={busy || trial.elapsed_days < day}
+              onPress={() => {
+                const previous = trial.reviews[day];
+                setRating(previous ? String(previous.rating) : "");
+                setUsage(previous?.usage ?? null);
+                setChanged(previous?.routine_changed ?? null);
+                setReview({ trial, day });
+              }}
+            />
+          ))}
+          <Button title="Supprimer le suivi" disabled={busy} onPress={() => Alert.alert(
+            "Supprimer ce suivi ?", trial.product_name,
+            [
+              { text: "Annuler", style: "cancel" },
+              { text: "Supprimer", style: "destructive", onPress: () => run(async () => {
+                await apiFetch(token, `/product-trials/${trial.trial_id}`, { method: "DELETE" });
+                setTrials((current) => current.filter((item) => item.trial_id !== trial.trial_id));
+              }) },
+            ],
+          )} />
+        </View>
+      ))}
+    </View>
+  );
+}
