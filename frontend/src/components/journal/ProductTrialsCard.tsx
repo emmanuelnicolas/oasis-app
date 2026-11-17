@@ -43,7 +43,12 @@ type Trial = {
   baseline_routine: string;
   elapsed_days: number;
   outcome: string;
-  reviews: Partial<Record<Day, { rating: number; usage: Usage; routine_changed: RoutineChange }>>;
+  reviews: Partial<Record<Day, {
+    rating: number;
+    usage: Usage;
+    routine_changed: RoutineChange;
+    recorded_at: string;
+  }>>;
 };
 
 function Choices<T extends string>({
@@ -100,11 +105,12 @@ export function ProductTrialsCard({
     return () => { active = false; };
   }, [token]);
 
+  const latestMilestone = (trial: Trial) =>
+    [...milestones].reverse().find((day) => day <= trial.elapsed_days);
+
   const pendingReviews = trials.flatMap((trial) => {
-    const day = milestones.find(
-      (milestone) => milestone <= trial.elapsed_days && !trial.reviews[milestone],
-    );
-    return day === undefined ? [] : [{ trial, day }];
+    const day = latestMilestone(trial);
+    return day === undefined || trial.reviews[day] ? [] : [{ trial, day }];
   });
 
   const openReview = (trial: Trial, day: Day) => {
@@ -222,14 +228,30 @@ export function ProductTrialsCard({
           {["improved", "worsened", "stable", "mixed"].includes(trial.outcome) && (
             <Text style={{ color: colors.textSecondary }}>D’autres facteurs peuvent expliquer cette évolution.</Text>
           )}
-          {milestones.map((day) => (
-            <Button
-              key={day}
-              title={trial.reviews[day] ? `J${day} · ${trial.reviews[day]?.rating}/10` : `Bilan J${day}`}
-              disabled={busy || trial.elapsed_days < day}
-              onPress={() => openReview(trial, day)}
-            />
-          ))}
+          {milestones.map((day) => {
+            const completedReview = trial.reviews[day];
+            if (completedReview) {
+              const recordedDate = completedReview.recorded_at.slice(0, 10).split("-").reverse().join("/");
+              return (
+                <Button
+                  key={day}
+                  title={`J${day} · ${completedReview.rating}/10 · saisi le ${recordedDate}`}
+                  disabled={busy}
+                  onPress={() => openReview(trial, day)}
+                />
+              );
+            }
+
+            if (latestMilestone(trial) !== day) return null;
+            return (
+              <Button
+                key={day}
+                title={`Bilan J${day}`}
+                disabled={busy}
+                onPress={() => openReview(trial, day)}
+              />
+            );
+          })}
           <Button title="Supprimer le suivi" disabled={busy} onPress={() => Alert.alert(
             "Supprimer ce suivi ?", trial.product_name,
             [
