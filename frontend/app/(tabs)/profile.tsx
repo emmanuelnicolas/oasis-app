@@ -581,6 +581,7 @@ const actualSelfieAnalysisLimit =
             style={[
               styles.row,
               styles.lastRow,
+              styles.concernsRow,
             ]}
           >
             <Text style={styles.rowKey}>
@@ -1300,10 +1301,14 @@ const styles = StyleSheet.create({
     fontWeight: "500",
   },
 
+  concernsRow: {
+    flexDirection: "column",
+    alignItems: "stretch",
+    gap: spacing.xs,
+  },
+
   concernsValue: {
-    textAlign: "right",
-    flex: 1,
-    marginLeft: spacing.md,
+    lineHeight: 20,
   },
 
   editBtn: {
@@ -1426,6 +1431,7 @@ const styles = StyleSheet.create({
   },
 
   saveNotificationBtn: {
+    paddingHorizontal: spacing.sm,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
@@ -1437,12 +1443,15 @@ const styles = StyleSheet.create({
   },
 
   saveNotificationBtnText: {
+    flexShrink: 1,
+    textAlign: "center",
     color: "#FFFFFF",
     fontSize: 14,
     fontWeight: "600",
   },
 
   testNotificationBtn: {
+    paddingHorizontal: spacing.sm,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
@@ -1455,6 +1464,8 @@ const styles = StyleSheet.create({
   },
 
   testNotificationBtnText: {
+    flexShrink: 1,
+    textAlign: "center",
     color: colors.primary,
     fontSize: 13,
     fontWeight: "500",
@@ -1582,6 +1593,8 @@ freeLimits: {
 
 premiumLimitRow: {
   flexDirection: "row",
+  flexWrap: "wrap",
+  gap: spacing.xs,
   alignItems: "center",
   justifyContent: "space-between",
   paddingVertical: spacing.sm,
@@ -1590,12 +1603,14 @@ premiumLimitRow: {
 },
 
 premiumLimitLeft: {
+  maxWidth: "100%",
   flexDirection: "row",
   alignItems: "center",
   gap: spacing.sm,
 },
 
 premiumLimitLabel: {
+  flexShrink: 1,
   fontSize: 13,
   color: colors.textPrimary,
 },
@@ -1625,6 +1640,7 @@ premiumBenefitText: {
 },
 
 premiumButton: {
+    paddingHorizontal: spacing.sm,
   flexDirection: "row",
   alignItems: "center",
   justifyContent: "center",
@@ -1636,6 +1652,8 @@ premiumButton: {
 },
 
 premiumButtonText: {
+    flexShrink: 1,
+    textAlign: "center",
   color: "#FFFFFF",
   fontSize: 14,
   fontWeight: "600",

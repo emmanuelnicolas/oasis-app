@@ -38,8 +38,10 @@ export default function Compare({ visible, onClose }: Props) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const items = await apiFetch(token, "/api/products");
+      const items = await apiFetch(token, "/products");
       setHistory(items || []);
+    } catch {
+      setHistory([]);
     } finally {
       setLoading(false);
     }
@@ -123,7 +125,7 @@ export default function Compare({ visible, onClose }: Props) {
           </TouchableOpacity>
         </View>
 
-        <ScrollView contentContainerStyle={[styles.scroll, { paddingBottom: insets.bottom + spacing.xl }]}>
+        {!pickerFor && <ScrollView contentContainerStyle={[styles.scroll, { paddingBottom: insets.bottom + spacing.xl }]}>
           <Text style={styles.subtitle}>Choisissez 2 produits de votre historique pour les comparer côte à côte.</Text>
 
           <View style={styles.slots}>
@@ -185,10 +187,10 @@ export default function Compare({ visible, onClose }: Props) {
               </View>
             </View>
           )}
-        </ScrollView>
+        </ScrollView>}
 
-        {/* Picker modal */}
-        <Modal visible={!!pickerFor} transparent animationType="slide" onRequestClose={() => setPickerFor(null)}>
+        {/* Product picker */}
+        {pickerFor && (
           <View style={styles.pickerBackdrop}>
             <View style={[styles.pickerCard, { paddingBottom: insets.bottom + spacing.md }]}>
               <View style={styles.header}>
@@ -203,7 +205,7 @@ export default function Compare({ visible, onClose }: Props) {
                 <Text style={styles.emptyHist}>Aucune analyse dans votre historique.</Text>
               ) : (
                 <ScrollView>
-                  {history.map((item) => (
+                  {history.filter((item) => item.analysis_id !== (pickerFor === "a" ? b : a)?.analysis_id).map((item) => (
                     <TouchableOpacity
                       key={item.analysis_id}
                       testID={`pick-item-${item.analysis_id}`}
@@ -228,7 +230,7 @@ export default function Compare({ visible, onClose }: Props) {
               )}
             </View>
           </View>
-        </Modal>
+        )}
       </View>
     </Modal>
   );
@@ -269,7 +271,7 @@ const styles = StyleSheet.create({
   justifName: { color: colors.textPrimary, fontWeight: "600", fontSize: 13, marginBottom: 4 },
   justifText: { color: colors.textSecondary, fontSize: 12, lineHeight: 17 },
 
-  pickerBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: "flex-end" },
+  pickerBackdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.5)", justifyContent: "flex-start" },
   pickerCard: { backgroundColor: colors.bg, borderTopLeftRadius: 32, borderTopRightRadius: 32, paddingTop: spacing.md, maxHeight: "75%" },
   emptyHist: { textAlign: "center", color: colors.textSecondary, padding: spacing.lg },
   pickItem: { flexDirection: "row", alignItems: "center", gap: spacing.md, paddingHorizontal: spacing.lg, paddingVertical: spacing.md, borderBottomWidth: 1, borderBottomColor: colors.border },

@@ -1147,8 +1147,7 @@ scoreSubtitle: {
 },
 
 scoreRow: {
-  flexDirection: "row",
-  alignItems: "center",
+  alignItems: "flex-start",
   gap: 18,
 },
 
@@ -1178,7 +1177,7 @@ scoreOutOf: {
 },
 
 scoreTextBlock: {
-  flex: 1,
+  alignSelf: "stretch",
 },
 
 premiumBadge: {
