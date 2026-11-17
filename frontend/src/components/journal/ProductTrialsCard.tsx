@@ -100,6 +100,22 @@ export function ProductTrialsCard({
     return () => { active = false; };
   }, [token]);
 
+  const pendingReviews = trials.flatMap((trial) => {
+    const day = milestones.find(
+      (milestone) => milestone <= trial.elapsed_days && !trial.reviews[milestone],
+    );
+    return day === undefined ? [] : [{ trial, day }];
+  });
+
+  const openReview = (trial: Trial, day: Day) => {
+    const previous = trial.reviews[day];
+    setError("");
+    setRating(previous ? String(previous.rating) : "");
+    setUsage(previous?.usage ?? null);
+    setChanged(previous?.routine_changed ?? null);
+    setReview({ trial, day });
+  };
+
   const validRating = /^(?:[1-9]|10)$/.test(rating);
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -115,6 +131,21 @@ export function ProductTrialsCard({
 
   return (
     <View style={{ padding: spacing.md, gap: spacing.sm, backgroundColor: colors.surface }}>
+      {!starting && !review && pendingReviews.length > 0 && (
+        <View style={{ gap: spacing.xs }}>
+          <Text accessibilityRole="header" style={{ color: colors.textPrimary, fontSize: 18 }}>
+            Bilans à compléter
+          </Text>
+          {pendingReviews.map(({ trial, day }) => (
+            <Button
+              key={trial.trial_id}
+              title={`Bilan J${day} disponible · ${trial.product_name}`}
+              disabled={busy}
+              onPress={() => openReview(trial, day)}
+            />
+          ))}
+        </View>
+      )}
       <Text style={{ color: colors.textPrimary, fontSize: 18 }}>Tester un produit</Text>
       {!!error && <Text accessibilityRole="alert" style={{ color: colors.error }}>{error}</Text>}
       {!starting && !review && (
@@ -196,13 +227,7 @@ export function ProductTrialsCard({
               key={day}
               title={trial.reviews[day] ? `J${day} · ${trial.reviews[day]?.rating}/10` : `Bilan J${day}`}
               disabled={busy || trial.elapsed_days < day}
-              onPress={() => {
-                const previous = trial.reviews[day];
-                setRating(previous ? String(previous.rating) : "");
-                setUsage(previous?.usage ?? null);
-                setChanged(previous?.routine_changed ?? null);
-                setReview({ trial, day });
-              }}
+              onPress={() => openReview(trial, day)}
             />
           ))}
           <Button title="Supprimer le suivi" disabled={busy} onPress={() => Alert.alert(
