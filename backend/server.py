@@ -3588,6 +3588,63 @@ async def pending_feedback(
             })
 
     return pending 
+async def find_ingredient_clues(user_id: str, trials):
+    if not trials:
+        return []
+
+    analyses = await db.product_analyses.find(
+        {"user_id": user_id, "analysis_id": {"$in": [trial["analysis_id"] for trial in trials]}},
+        {"_id": 0, "analysis_id": 1, "ingredients": 1},
+    ).to_list(length=len(trials))
+    ingredients_by_analysis = {
+        analysis["analysis_id"]: frozenset(
+            name
+            for item in analysis.get("ingredients") or []
+            if isinstance(item, dict)
+            if (name := normalize_ingredient_name(item.get("name")))
+        )
+        for analysis in analyses
+    }
+
+    groups = {}
+    seen_names = set()
+    seen_formulas = set()
+    for trial in trials:
+        product_name = " ".join(trial["product_name"].casefold().split())
+        ingredients = ingredients_by_analysis.get(trial["analysis_id"])
+        if not product_name or product_name == "produit analysé" or not ingredients:
+            continue
+        name_key = (trial["metric"], product_name)
+        formula_key = (trial["metric"], ingredients)
+        if name_key in seen_names or formula_key in seen_formulas:
+            continue
+        seen_names.add(name_key)
+        seen_formulas.add(formula_key)
+
+        if trial["outcome"] not in {"improved", "worsened", "stable", "mixed"}:
+            continue
+        for ingredient in ingredients:
+            key = (trial["metric"], ingredient)
+            outcomes = groups.setdefault(key, {"improved": 0, "worsened": 0, "stable": 0, "mixed": 0})
+            outcomes[trial["outcome"]] += 1
+
+    clues = []
+    for (metric, ingredient), outcomes in groups.items():
+        if max(outcomes["improved"], outcomes["worsened"]) < 2:
+            continue
+        clues.append({
+            "ingredient": ingredient,
+            "metric": metric,
+            "product_count": sum(outcomes.values()),
+            "outcomes": outcomes,
+        })
+
+    return sorted(
+        clues,
+        key=lambda clue: (-clue["product_count"], clue["ingredient"], clue["metric"]),
+    )[:5]
+
+
 @api_router.get("/oasis-learnings")
 async def oasis_learnings(user=Depends(get_current_user)):
     user_id = user["user_id"]
@@ -3598,8 +3655,11 @@ async def oasis_learnings(user=Depends(get_current_user)):
         if trial["reviews"]:
             latest_reviewed_trials.setdefault(trial["analysis_id"], trial)
 
+    reviewed_trials = list(latest_reviewed_trials.values())
+    learnings["ingredient_clues"] = await find_ingredient_clues(user_id, reviewed_trials)
+
     observations = []
-    for trial in list(latest_reviewed_trials.values())[:5]:
+    for trial in reviewed_trials[:5]:
         outcome = trial["outcome"]
         observations.append({
             "analysis_id": trial["analysis_id"],

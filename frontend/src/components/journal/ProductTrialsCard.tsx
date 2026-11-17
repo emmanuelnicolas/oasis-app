@@ -62,11 +62,20 @@ function Choices<T extends string>({
   );
 }
 
+export type IngredientClue = {
+  ingredient: string;
+  metric: Metric;
+  product_count: number;
+  outcomes: { improved: number; worsened: number; stable: number; mixed: number };
+};
+
 export function ProductTrialsCard({
-  token, products,
+  token, products, ingredientClues, onObservationsChanged,
 }: {
   token: string | null;
   products: LinkedProduct[];
+  ingredientClues: IngredientClue[];
+  onObservationsChanged: () => Promise<void>;
 }) {
   const [trials, setTrials] = useState<Trial[]>([]);
   const [error, setError] = useState("");
@@ -166,6 +175,7 @@ export function ProductTrialsCard({
                 });
                 setTrials((current) => current.map((item) => item.trial_id === updated.trial_id ? updated : item));
                 setReview(null);
+                void onObservationsChanged().catch(() => {});
               }
             })}
           />
@@ -202,11 +212,38 @@ export function ProductTrialsCard({
               { text: "Supprimer", style: "destructive", onPress: () => run(async () => {
                 await apiFetch(token, `/product-trials/${trial.trial_id}`, { method: "DELETE" });
                 setTrials((current) => current.filter((item) => item.trial_id !== trial.trial_id));
+                void onObservationsChanged().catch(() => {});
               }) },
             ],
           )} />
         </View>
       ))}
+      {!starting && !review && ingredientClues.length > 0 && (
+        <View style={{ gap: spacing.xs }}>
+          <Text style={{ color: colors.textPrimary }}>Pistes sur les ingrédients</Text>
+          <Text style={{ color: colors.textSecondary }}>
+            Ces ingrédients sont présents dans plusieurs produits suivis. Leur contribution reste indéterminée.
+          </Text>
+          {ingredientClues.map((clue) => {
+            const results = [
+              [clue.outcomes.improved, "en amélioration"],
+              [clue.outcomes.worsened, "en dégradation"],
+              [clue.outcomes.stable, "stables"],
+              [clue.outcomes.mixed, "aux résultats variables"],
+            ].filter(([count]) => Number(count) > 0);
+            return (
+              <View key={`${clue.metric}:${clue.ingredient}`}>
+                <Text style={{ color: colors.textPrimary }}>
+                  {clue.ingredient} · {metrics[clue.metric]} · {clue.product_count} produits
+                </Text>
+                <Text style={{ color: colors.textSecondary }}>
+                  {results.map(([count, label]) => `${count} ${label}`).join(" · ")}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+      )}
     </View>
   );
 }

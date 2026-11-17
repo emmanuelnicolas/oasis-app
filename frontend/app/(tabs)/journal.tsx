@@ -86,6 +86,8 @@ export default function Journal() {
     analyze,
 
     removeEntry,
+    learnings,
+    load,
   } = useJournal(token);
 
   const [
@@ -187,7 +189,12 @@ export default function Journal() {
           />
         </Pressable>
 
-        <ProductTrialsCard token={token} products={recentProducts} />
+        <ProductTrialsCard
+          token={token}
+          products={recentProducts}
+          ingredientClues={learnings?.ingredient_clues ?? []}
+          onObservationsChanged={load}
+        />
 
         <View style={styles.learningCard}>
           <View style={styles.learningIcon}>
