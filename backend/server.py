@@ -907,6 +907,9 @@ async def delete_account(
             "user_id": user_id
         })
 
+        # Legacy cache is never read. Remove this user's old entries too.
+        await db.product_analysis_cache.delete_many({"result.user_id": user_id})
+
         # 5. Analyses produits
         await db.product_analyses.delete_many({
             "user_id": user_id
@@ -2230,6 +2233,34 @@ def formula_signature_match(
     }
 
 
+# Reuse only the Gemini fields of a prior analysis owned by this account.
+# Never reuse final scores, preferences, feedback or recommendations.
+_PRODUCT_MODEL = "gemini-2.5-flash"
+_AI_FIELDS = (
+    "product_name", "product_category", "extracted_ingredients_text",
+    "ingredients", "risks", "compatibility", "decision", "alternatives",
+    "score_explanation", "barrier_risk", "profile_match", "marketing_claims",
+)
+
+
+async def _previous_product_ai(user_id, key):
+    if not key:
+        return None
+    row = await db.product_analyses.find_one(
+        {"user_id": user_id, "_reuse.key": key},
+        {"_id": 0, "user_id": 1, "_reuse": 1, **dict.fromkeys(_AI_FIELDS, 1)},
+    )
+    if (
+        not row
+        or row.get("user_id") != user_id
+        or row.get("_reuse", {}).get("key") != key
+    ):
+        return None
+    result = {field: row[field] for field in _AI_FIELDS if field in row}
+    result["score"] = row["_reuse"].get("raw_score")
+    return result
+
+
 async def check_daily_analysis_limit(
     user: Dict[str, Any],
 ) -> Dict[str, Any]:
@@ -2557,185 +2588,6 @@ async def analyze_product(payload: ProductAnalysisRequest, user=Depends(get_curr
         len(ingredients_map),
     )
 
-    cache_key = None
-    
-    formula_signature = []
-
-    if payload.ingredients_text:
-        formula_signature = build_formula_signature(
-            payload.ingredients_text,
-            ingredients_map,
-        )
-
-    logger.info(
-        "[SCAN %s] formula_signature generated (%s ingredients)",
-        scan_id,
-        len(formula_signature),
-    )
-
-    if payload.ingredients_text:
-        cache_key = make_inci_hash(
-            normalize_inci_text(payload.ingredients_text)
-        )
-
-        cached = await db.product_analysis_cache.find_one(
-            {"cache_key": cache_key},
-            {"_id": 0}
-        )
-        if not cached and len(formula_signature) >= 5:
-            cache_candidates = (
-                await db.product_analysis_cache
-                .find(
-                    {
-                        "formula_signature": {
-                            "$exists": True
-                        }
-                    },
-                    {"_id": 0}
-                )
-                .limit(100)
-                .to_list(length=100)
-            )
-
-            best_candidate = None
-            best_similarity = 0.0
-            best_match_info = None
-
-            for candidate in cache_candidates:
-                candidate_signature = (
-                    candidate.get(
-                        "formula_signature",
-                        []
-                    )
-                )
-
-                match_info = formula_signature_match(
-                    formula_signature,
-                    candidate_signature,
-                )
-
-                similarity = match_info["similarity"]
-
-                if similarity > best_similarity:
-                    best_similarity = similarity
-                    best_candidate = candidate
-                    best_match_info = match_info
-
-            if best_match_info:
-                logger.info(
-                    "[SCAN %s] fuzzy_cache similarity=%.3f common=%s ratio=%.2f first_common=%s match=%s",
-                    scan_id,
-                    best_match_info["similarity"],
-                    best_match_info["common_count"],
-                    best_match_info["common_ratio"],
-                    best_match_info["first_common"],
-                    best_match_info["match"],
-                )
-            else:
-                logger.info(
-                    "[SCAN %s] fuzzy_cache no_candidate",
-                    scan_id,
-                )
-
-            if (
-                best_candidate
-                and best_match_info
-                and best_match_info["match"]
-            ):
-                cached = best_candidate
-
-        if cached:
-            cached_result = dict(cached["result"])
-            cached_result["from_cache"] = True
-            cached_result["analysis_id"] = f"pa_{uuid.uuid4().hex[:12]}"
-            cached_result["user_id"] = user["user_id"]
-            cached_result["created_at"] = now_utc()
-            cached_result["created_at_day"] = now_utc().date().isoformat()
-
-            await db.product_analyses.insert_one(cached_result)
-            cached_result.pop("_id", None)
-            await db.product_analysis_usage.insert_one({
-                "usage_id": f"usage_{uuid.uuid4().hex[:12]}",
-                "user_id": user["user_id"],
-                "created_at_day": now_utc().date().isoformat(),
-                "created_at": now_utc()
-            })
-            cached_ingredient_names = (
-                get_formula_ingredient_names(
-                    cached_result,
-                    payload.ingredients_text
-                )
-            )
-
-            cached_result[
-                "formula_analysis"
-            ] = analyze_formula(
-                ingredient_names=(
-                    cached_ingredient_names
-                ),
-                profile=profile,
-                ingredients_map=ingredients_map
-            )
-            cached_marketing_claims = (
-                get_marketing_claims(
-                    payload.marketing_claims,
-                    cached_result
-                )
-            )
-
-            cached_result[
-                "marketing_claims"
-            ] = cached_marketing_claims
-
-            cached_result[
-                "marketing_analysis"
-            ] = analyze_marketing_claims(
-                ingredient_names=(
-                    cached_ingredient_names
-                ),
-                ingredients_map=ingredients_map,
-                claims=cached_marketing_claims
-            )
-
-            cached_result[
-                "synergy_analysis"
-            ] = analyze_synergies(
-                ingredient_names=(
-                    cached_ingredient_names
-                ),
-                profile=profile,
-                ingredients_map=ingredients_map
-            )
-            cached_result["access"] = {
-                "plan": analysis_access.get(
-                    "plan",
-                    "free",
-                ),
-                "limit": analysis_access.get(
-                    "limit"
-                ),
-                "used_before_analysis": (
-                    analysis_access.get("used", 0)
-                ),
-                "remaining_after_analysis": (
-                    max(
-                        0,
-                        (
-                            analysis_access.get(
-                                "remaining",
-                                1,
-                            )
-                            or 1
-                        ) - 1,
-                    )
-                    if analysis_access.get(
-                        "remaining"
-                    ) is not None
-                    else None
-                ),
-            }
-            return cached_result
-
     profile_text = (
         f"Type de peau: {profile.get('skin_type', 'inconnu')}, "
         f"Sensibilité: {profile.get('sensitivity', 'inconnue')}, "
@@ -2863,231 +2715,129 @@ Format exact :
 }}
 """
 
-    response = None
-
-    try:
-        if not genai_client:
-            raise Exception("Gemini non configuré")
-
-        contents = [prompt]
-
-        if payload.image_base64:
-            try:
-                img_b64 = prepare_product_image_for_ai(
-                    payload.image_base64
-                )
-            except Exception:
-                logger.exception(
-                    "[SCAN %s] product image preprocessing error",
-                    scan_id,
-                )
-
-                return await build_local_product_fallback(
-                    payload=payload,
-                    user=user,
-                    profile=profile,
-                    ingredients_map=ingredients_map,
-                    analysis_access=analysis_access,
-                    reason="image_preprocessing_error",
-                )
-
-            contents.append({
-                "inline_data": {
-                    "mime_type": "image/jpeg",
-                    "data": img_b64,
-                }
-            })
-        gemini_started_at = time.perf_counter()
-        gemini_response = genai_client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=contents
+    # Do not keep a fingerprint of a photo. Text reuse requires an exact
+    # match, including the account, profile, prompt, claims and product name.
+    reuse_key = None
+    if payload.ingredients_text and not payload.image_base64:
+        context = json.dumps(
+            [_PRODUCT_MODEL, user["user_id"], profile, prompt, payload.name,
+             payload.ingredients_text, payload.marketing_claims],
+            sort_keys=True, ensure_ascii=False,
         )
-        logger.info(
-            "[SCAN %s] gemini %.0f ms",
-            scan_id,
-            (time.perf_counter() - gemini_started_at) * 1000,
-        )
+        reuse_key = hashlib.sha256(context.encode("utf-8")).hexdigest()
 
-        response = gemini_response.text
+    data = await _previous_product_ai(user["user_id"], reuse_key)
+    from_cache = data is not None
+    if not from_cache:
+        response = None
 
-    except Exception:
-        logger.exception(
-            "[SCAN %s] Gemini product analysis error",
-            scan_id,
-        )
+        try:
+            if not genai_client:
+                raise Exception("Gemini non configuré")
 
-        logger.info(
-            "[SCAN %s] local_fallback reason=gemini_error",
-            scan_id,
-        )
+            contents = [prompt]
 
-        return await build_local_product_fallback(
-            payload=payload,
-            user=user,
-            profile=profile,
-            ingredients_map=ingredients_map,
-            analysis_access=analysis_access,
-            reason="gemini_error",
-        )
+            if payload.image_base64:
+                try:
+                    img_b64 = prepare_product_image_for_ai(
+                        payload.image_base64
+                    )
+                except Exception:
+                    logger.exception(
+                        "[SCAN %s] product image preprocessing error",
+                        scan_id,
+                    )
 
-    try:
-        stage_started_at = time.perf_counter()
+                    return await build_local_product_fallback(
+                        payload=payload,
+                        user=user,
+                        profile=profile,
+                        ingredients_map=ingredients_map,
+                        analysis_access=analysis_access,
+                        reason="image_preprocessing_error",
+                    )
 
-        data = parse_json_with_repair(
-            response
-        )
+                contents.append({
+                    "inline_data": {
+                        "mime_type": "image/jpeg",
+                        "data": img_b64,
+                    }
+                })
+            gemini_started_at = time.perf_counter()
+            gemini_response = genai_client.models.generate_content(
+                model=_PRODUCT_MODEL,
+                contents=contents
+            )
+            logger.info(
+                "[SCAN %s] gemini %.0f ms",
+                scan_id,
+                (time.perf_counter() - gemini_started_at) * 1000,
+            )
 
-        logger.info(
-            "[SCAN %s] json_parse %.0f ms",
-            scan_id,
-            (time.perf_counter() - stage_started_at) * 1000,
-        )
-    except Exception:
-        logger.exception(
-            "[SCAN %s] INVALID GEMINI JSON",
-            scan_id,
-        )
+            response = gemini_response.text
 
-        logger.warning(
-            "[SCAN %s] invalid Gemini JSON response",
-            scan_id,
-        )
+        except Exception:
+            logger.exception(
+                "[SCAN %s] Gemini product analysis error",
+                scan_id,
+            )
 
-        logger.info(
-            "[SCAN %s] local_fallback reason=invalid_gemini_json",
-            scan_id,
-        )
+            logger.info(
+                "[SCAN %s] local_fallback reason=gemini_error",
+                scan_id,
+            )
 
-        return await build_local_product_fallback(
-            payload=payload,
-            user=user,
-            profile=profile,
-            ingredients_map=ingredients_map,
-            analysis_access=analysis_access,
-            reason="invalid_gemini_json",
-        )
+            return await build_local_product_fallback(
+                payload=payload,
+                user=user,
+                profile=profile,
+                ingredients_map=ingredients_map,
+                analysis_access=analysis_access,
+                reason="gemini_error",
+            )
 
+        try:
+            stage_started_at = time.perf_counter()
+
+            data = parse_json_with_repair(
+                response
+            )
+
+            logger.info(
+                "[SCAN %s] json_parse %.0f ms",
+                scan_id,
+                (time.perf_counter() - stage_started_at) * 1000,
+            )
+        except Exception:
+            logger.exception(
+                "[SCAN %s] INVALID GEMINI JSON",
+                scan_id,
+            )
+
+            logger.warning(
+                "[SCAN %s] invalid Gemini JSON response",
+                scan_id,
+            )
+
+            logger.info(
+                "[SCAN %s] local_fallback reason=invalid_gemini_json",
+                scan_id,
+            )
+
+            return await build_local_product_fallback(
+                payload=payload,
+                user=user,
+                profile=profile,
+                ingredients_map=ingredients_map,
+                analysis_access=analysis_access,
+                reason="invalid_gemini_json",
+            )
+
+    raw_score = data.get("score", 50)
     extracted_text = (
         data.get("extracted_ingredients_text")
         or payload.ingredients_text
     )
-    
-    if extracted_text:
-        cache_key = make_inci_hash(
-            normalize_inci_text(extracted_text)
-        )
-
-        cached = await db.product_analysis_cache.find_one(
-            {"cache_key": cache_key},
-            {"_id": 0}
-        )
-
-        if cached:
-            cached_result = dict(cached["result"])
-
-            cached_result["from_cache"] = True
-            cached_result["analysis_id"] = (
-                f"pa_{uuid.uuid4().hex[:12]}"
-            )
-            cached_result["user_id"] = user["user_id"]
-            cached_result["created_at"] = now_utc()
-            cached_result["created_at_day"] = (
-                now_utc().date().isoformat()
-            )
-
-            cached_ingredient_names = (
-                get_formula_ingredient_names(
-                    cached_result,
-                    extracted_text
-                )
-            )
-
-            cached_result[
-                "formula_analysis"
-            ] = analyze_formula(
-                ingredient_names=(
-                    cached_ingredient_names
-                ),
-                profile=profile,
-                ingredients_map=ingredients_map
-            )
-
-            cached_marketing_claims = (
-                get_marketing_claims(
-                    payload.marketing_claims,
-                    cached_result
-                )
-            )
-
-            cached_result[
-                "marketing_claims"
-            ] = cached_marketing_claims
-
-            cached_result[
-                "marketing_analysis"
-            ] = analyze_marketing_claims(
-                ingredient_names=(
-                    cached_ingredient_names
-                ),
-                ingredients_map=ingredients_map,
-                claims=cached_marketing_claims
-            )
-
-            cached_result[
-                "synergy_analysis"
-            ] = analyze_synergies(
-                ingredient_names=(
-                    cached_ingredient_names
-                ),
-                profile=profile,
-                ingredients_map=ingredients_map
-            )
-
-            await db.product_analyses.insert_one(
-                cached_result
-            )
-
-            cached_result.pop("_id", None)
-
-            await db.product_analysis_usage.insert_one({
-                "usage_id": (
-                    f"usage_{uuid.uuid4().hex[:12]}"
-                ),
-                "user_id": user["user_id"],
-                "created_at_day": (
-                    now_utc().date().isoformat()
-                ),
-                "created_at": now_utc()
-            })
-            cached_result["access"] = {
-                "plan": analysis_access.get(
-                    "plan",
-                    "free",
-                ),
-                "limit": analysis_access.get(
-                    "limit"
-                ),
-                "used_before_analysis": (
-                    analysis_access.get("used", 0)
-                ),
-                "remaining_after_analysis": (
-                    max(
-                        0,
-                        (
-                            analysis_access.get(
-                                "remaining",
-                                1,
-                            )
-                            or 1
-                        ) - 1,
-                    )
-                    if analysis_access.get(
-                        "remaining"
-                    ) is not None
-                    else None
-                ),
-            }
-            return cached_result
 
     ingredient_source = [
         i.get("name", "")
@@ -3174,7 +2924,7 @@ Format exact :
         data["score"] = ingredient_analysis["ingredient_score"]
 
     formula_positioning = analyze_formula_positioning(
-        extracted_text.split(","),
+        (extracted_text or "").split(","),
         ingredients_map
     )
     data["formula_analysis"] = formula_analysis
@@ -3296,52 +3046,41 @@ Format exact :
         
     }
 
-    if cache_key and extracted_text:
-        cache_result = dict(
-            analysis_doc
-        )
-
-        cache_result.pop(
-            "formula_analysis",
-            None
-        )
-        cache_result.pop(
-            "marketing_analysis",
-            None
-        )
-
-        cache_result.pop(
-            "marketing_claims",
-            None
-        )
-        cache_result.pop(
-            "synergy_analysis",
-            None
-        )
-        cache_doc = {
-            "cache_key": cache_key,
-            "ingredients_text":
-                extracted_text,
-            "formula_signature":
-                build_formula_signature(
-                    extracted_text,
-                    ingredients_map
-                ),
-            "product_name":
-                analysis_doc.get(
-                    "product_name"
-                ),
-            "result": cache_result,
-            "created_at": now_utc(),
+    # The private reuse metadata lives only in the owner's history.
+    stored = dict(analysis_doc)
+    if reuse_key and isinstance(raw_score, (int, float)):
+        stored["_reuse"] = {"key": reuse_key, "raw_score": raw_score}
+    await db.product_analyses.insert_one(stored)
+    if from_cache:
+        analysis_doc["from_cache"] = True
+        analysis_doc["access"] = {
+            "plan": analysis_access.get(
+                "plan",
+                "free",
+            ),
+            "limit": analysis_access.get(
+                "limit"
+            ),
+            "used_before_analysis": (
+                analysis_access.get("used", 0)
+            ),
+            "remaining_after_analysis": (
+                max(
+                    0,
+                    (
+                        analysis_access.get(
+                            "remaining",
+                            1,
+                        )
+                        or 1
+                    ) - 1,
+                )
+                if analysis_access.get(
+                    "remaining"
+                ) is not None
+                else None
+            ),
         }
-
-        await db.product_analysis_cache.update_one(
-            {"cache_key": cache_key},
-            {"$set": cache_doc},
-            upsert=True
-        )
-
-    await db.product_analyses.insert_one(analysis_doc)
 
     await db.product_analysis_usage.insert_one({
         "usage_id": f"usage_{uuid.uuid4().hex[:12]}",
@@ -3384,7 +3123,7 @@ async def recommend_products(user=Depends(get_current_user)):
 @api_router.get("/products")
 async def list_products(user=Depends(get_current_user)):
     cursor = db.product_analyses.find(
-        {"user_id": user["user_id"]}, {"_id": 0}
+        {"user_id": user["user_id"]}, {"_id": 0, "_reuse": 0}
     ).sort("created_at", -1).limit(50)
     items = await cursor.to_list(length=50)
     return items
