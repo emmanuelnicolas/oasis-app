@@ -1,4 +1,4 @@
-const API_BASE_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "https://oasis-backend-ia5h.onrender.com/api"
+const API_BASE_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "https://oasis-backend-frankfurt.onrender.com/api"
 
 export async function analyzeProduct({
   token,

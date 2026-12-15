@@ -6,7 +6,7 @@ import { setProductRemindersEnabled } from "./services/notificationService";
 
 export const API =
   process.env.EXPO_PUBLIC_BACKEND_URL ||
-  "https://oasis-backend-ia5h.onrender.com/api";
+  "https://oasis-backend-frankfurt.onrender.com/api";
 
 export type Subscription = {
   plan: "free" | "premium" | "founder";
