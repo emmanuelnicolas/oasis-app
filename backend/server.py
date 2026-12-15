@@ -9,6 +9,7 @@ import os
 import logging
 import json
 import re
+from starlette.concurrency import run_in_threadpool
 import uuid
 import bcrypt
 import jwt
@@ -301,69 +302,67 @@ def get_journal_photo_url(
     )
 
 
-def delete_journal_photo(image_key: str) -> None:
-    if not image_key:
-        logger.warning(
-            "R2 journal photo delete skipped: missing image key"
-        )
-        return
+def _journal_prefix(user_id: str) -> str:
+    if not user_id or "/" in user_id or user_id in (".", ".."):
+        raise ValueError("Invalid journal owner")
+    return f"users/{user_id}/journal/"
 
-    if not r2_client:
-        logger.warning(
-            "R2 journal photo delete skipped: client not configured"
-        )
-        return
 
-    try:
-        r2_client.delete_object(
-            Bucket=R2_BUCKET_NAME,
-            Key=image_key,
-        )
+def _journal_keys(prefix: str):
+    if not r2_client or not R2_BUCKET_NAME:
+        raise RuntimeError("R2 unavailable")
+    result = r2_client.list_objects_v2(
+        Bucket=R2_BUCKET_NAME, Prefix=prefix, MaxKeys=1000
+    )
+    keys = [item["Key"] for item in result.get("Contents", [])]
+    if (result.get("KeyCount", len(keys)) != len(keys)
+            or (not keys and result.get("IsTruncated") is not False)
+            or any(not key.startswith(prefix) for key in keys)):
+        raise RuntimeError("Unexpected R2 listing")
+    return keys
 
-        logger.info(
-            "R2 journal photo deleted successfully"
-        )
 
-    except Exception:
-        logger.exception(
-            "R2 journal photo deletion failed"
-        )
-        raise
-def delete_all_user_journal_photos(
-    user_id: str
-) -> None:
-    if not r2_client:
-        return
+def delete_journal_photo(user_id: str, tracking_id: str, image_key: str) -> None:
+    expected = f"{_journal_prefix(user_id)}{tracking_id}.jpg"
+    if "/" in tracking_id or image_key != expected:
+        raise ValueError("Unexpected journal photo key")
+    if not r2_client or not R2_BUCKET_NAME:
+        raise RuntimeError("R2 unavailable")
+    r2_client.delete_object(Bucket=R2_BUCKET_NAME, Key=image_key)
+    if image_key in _journal_keys(image_key):
+        raise RuntimeError("R2 photo deletion incomplete")
 
-    prefix = f"users/{user_id}/journal/"
 
+def delete_all_user_journal_photos(user_id: str) -> None:
+    prefix = _journal_prefix(user_id)
+    # Relire la première page après chaque lot, jusqu'à confirmation du vide.
+    previous = set()
     while True:
-        response = r2_client.list_objects_v2(
+        keys = _journal_keys(prefix)
+        if not keys:
+            return
+        if previous.intersection(keys):
+            raise RuntimeError("R2 deletion incomplete")
+        result = r2_client.delete_objects(
             Bucket=R2_BUCKET_NAME,
-            Prefix=prefix,
-            MaxKeys=1000,
+            Delete={"Objects": [{"Key": key} for key in keys], "Quiet": True},
         )
+        if result.get("Errors"):
+            raise RuntimeError("R2 batch deletion failed")
+        previous = set(keys)
 
-        objects = response.get(
-            "Contents",
-            []
-        )
 
-        if not objects:
-            break
+async def _remove_journal_photos(operation, *args):
+    try:
+        await run_in_threadpool(operation, *args)
+    except Exception as exc:
+        logger.error("Journal photo removal failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail="Suppression des photos non confirmée. Veuillez réessayer.",
+        ) from None
 
-        r2_client.delete_objects(
-            Bucket=R2_BUCKET_NAME,
-            Delete={
-                "Objects": [
-                    {
-                        "Key": obj["Key"]
-                    }
-                    for obj in objects
-                ],
-                "Quiet": True,
-            },
-        )
+
 # ---------- Models ----------
 class SignupRequest(BaseModel):
     email: EmailStr
@@ -875,8 +874,8 @@ async def delete_account(
 
     try:
         # 1. Supprimer toutes les photos R2
-        delete_all_user_journal_photos(
-            user_id
+        await _remove_journal_photos(
+            delete_all_user_journal_photos, user_id
         )
 
         # 2. Données liées au suivi peau
@@ -3686,7 +3685,7 @@ async def delete_skin_tracking(
             "user_id": user["user_id"],
         },
         {
-            "_id": 0,
+            "_id": 1,
             "image_key": 1,
         }
     )
@@ -3700,9 +3699,13 @@ async def delete_skin_tracking(
     image_key = tracking.get("image_key")
 
     if image_key:
-        delete_journal_photo(image_key)
+        await _remove_journal_photos(
+            delete_journal_photo, user["user_id"], tracking_id, image_key
+        )
 
     result = await db.skin_tracking.delete_one({
+        "_id": tracking["_id"],
+        "image_key": image_key,
         "tracking_id": tracking_id,
         "user_id": user["user_id"]
     })
