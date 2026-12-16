@@ -133,6 +133,8 @@ if SENTRY_DSN:
         ],
         environment=APP_ENV,
         send_default_pii=False,
+        include_local_variables=False,
+        max_request_body_size="never",
         traces_sample_rate=0.1,
     )
 def _decode_base64_image(image_base64: str) -> bytes:
