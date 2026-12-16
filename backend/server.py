@@ -507,7 +507,26 @@ def make_jwt(user_id: str) -> str:
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALG)
 
-async def get_current_user(credentials=Security(security)) -> Dict[str, Any]:
+async def record_activity(user_doc):
+    """Dernière utilisation en UTC, sans historique des actions."""
+    now = now_utc()
+    previous = user_doc.get("last_active_at")
+    if isinstance(previous, datetime):
+        if previous.tzinfo is None:
+            previous = previous.replace(tzinfo=timezone.utc)
+        if previous.date() == now.date():
+            return
+    try:
+        # Pas d'upsert : ne jamais recréer un compte supprimé.
+        await db.users.update_one(
+            {"user_id": user_doc["user_id"]},
+            {"$max": {"last_active_at": now}},
+        )
+    except Exception as exc:
+        logger.warning("Activity update failed (%s)", type(exc).__name__)
+
+
+async def get_current_user(request: Request, credentials=Security(security)) -> Dict[str, Any]:
     token = credentials.credentials
 
     try:
@@ -517,6 +536,9 @@ async def get_current_user(credentials=Security(security)) -> Dict[str, Any]:
             {"user_id": user_id}, {"_id": 0, "password_hash": 0}
         )
         if user_doc:
+            # Exclure les lectures automatiques et les tentatives de clôture.
+            if request.method in ("POST", "PUT", "PATCH"):
+                await record_activity(user_doc)
             return user_doc
     except jwt.PyJWTError:
         pass
@@ -583,6 +605,7 @@ async def signup(payload: SignupRequest):
         "subscription": default_subscription(),
         "created_at": now_utc(),
     }
+    user["last_active_at"] = user["created_at"]
     await db.users.insert_one(user)
     token = make_jwt(user_id)
     user.pop("password_hash", None)
@@ -597,6 +620,7 @@ async def login(payload: LoginRequest):
         raise HTTPException(status_code=401, detail="Email ou mot de passe incorrect")
     if not verify_password(payload.password, user_doc["password_hash"]):
         raise HTTPException(status_code=401, detail="Email ou mot de passe incorrect")
+    await record_activity(user_doc)
     token = make_jwt(user_doc["user_id"])
     return AuthResponse(token=token, user=serialize_user(user_doc))
     
@@ -711,6 +735,7 @@ async def google_login(
             dict(user_doc)
         )
 
+    await record_activity(user_doc)
     token = make_jwt(user_id)
 
     return AuthResponse(
