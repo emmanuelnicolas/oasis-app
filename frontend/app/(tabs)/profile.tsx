@@ -1,3 +1,4 @@
+import { AccountExport } from "../../src/components/AccountExport";
 import React, {
   useCallback,
   useEffect,
@@ -960,6 +961,10 @@ const actualSelfieAnalysisLimit =
         </View>
       )}
 
+
+      <View style={styles.card}>
+        <AccountExport token={token} />
+      </View>
 
       <TouchableOpacity
         testID="logout-btn"

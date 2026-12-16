@@ -891,6 +891,15 @@ async def logout():
     return {"ok": True}
 
 
+@api_router.get("/account/export")
+async def export_account(user=Depends(get_current_user)):
+    from account_export import build_export
+    return await build_export(
+        db, user, _journal_prefix(user["user_id"]), r2_client,
+        R2_BUCKET_NAME, _decode_base64_image,
+    )
+
+
 @api_router.delete("/account")
 async def delete_account(
     user=Depends(get_current_user)
