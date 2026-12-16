@@ -1,3 +1,4 @@
+import { SelfiePrivacy } from "../../src/components/SelfiePrivacy";
 import { AccountExport } from "../../src/components/AccountExport";
 import React, {
   useCallback,
@@ -963,6 +964,7 @@ const actualSelfieAnalysisLimit =
 
 
       <View style={styles.card}>
+        <SelfiePrivacy />
         <AccountExport token={token} />
       </View>
 

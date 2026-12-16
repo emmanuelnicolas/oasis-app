@@ -26,6 +26,7 @@ type Props = {
   visible: boolean;
   entry: JournalEntry | null;
   onClose: () => void;
+  onDelete?: (id: string) => Promise<boolean>;
 };
 
 function getImageUri(
@@ -91,7 +92,15 @@ export function TrackingDetailModal({
   visible,
   entry,
   onClose,
+  onDelete,
 }: Props) {
+  const [deleting, setDeleting] = React.useState(false);
+  const [confirm, setConfirm] = React.useState(false);
+  const [failed, setFailed] = React.useState(false);
+  React.useEffect(() => {
+    setConfirm(false);
+    setFailed(false);
+  }, [entry?.tracking_id, visible]);
   if (!entry) {
     return null;
   }
@@ -366,6 +375,27 @@ export function TrackingDetailModal({
               )}
             </View>
           ) : null}
+          {onDelete && <View style={{ gap: spacing.md, paddingVertical: spacing.lg }}>
+            {confirm && <>
+              <Text style={{ color: colors.textPrimary }}>
+                Supprimer définitivement cette entrée, sa photo et le résultat IA associé, le cas échéant ? Les anciennes analyses sans lien avec cette entrée restent disponibles dans l’export.
+              </Text>
+              <Pressable disabled={deleting} onPress={() => setConfirm(false)}>
+                <Text style={{ color: colors.primary }}>Annuler</Text>
+              </Pressable>
+            </>}
+            <Pressable accessibilityRole="button" disabled={deleting} onPress={async () => {
+              if (!confirm) return setConfirm(true);
+              setDeleting(true);
+              try { setFailed(!(await onDelete(entry.tracking_id))); }
+              finally { setDeleting(false); }
+            }}>
+              <Text style={{ color: colors.error }}>
+                {deleting ? "Suppression…" : confirm ? "Confirmer la suppression" : "Supprimer cette entrée"}
+              </Text>
+            </Pressable>
+            {failed && <Text style={{ color: colors.error }}>Suppression non confirmée. Réessayez.</Text>}
+          </View>}
         </ScrollView>
       </View>
     </Modal>

@@ -410,6 +410,13 @@ export default function Journal() {
           selectedTracking
         )}
         entry={selectedTracking}
+        onDelete={async (id) => {
+          if (await removeEntry(id)) {
+            setSelectedTracking(null);
+            return true;
+          }
+          return false;
+        }}
         onClose={() =>
           setSelectedTracking(null)
         }

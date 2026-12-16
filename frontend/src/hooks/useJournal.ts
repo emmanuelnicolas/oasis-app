@@ -144,6 +144,7 @@ export function useJournal(token: string | null) {
         method: "POST",
         body: JSON.stringify({
           image_base64: pickedImage || "",
+          selfie_analysis_id: analysis?.analysis_id,
           note,
           hydration,
           glow,
@@ -182,8 +183,8 @@ export function useJournal(token: string | null) {
     }
   };
 
-  const analyze = async () => {
-    if (!token || !pickedImage) return;
+  const analyze = async (version: string) => {
+    if (!token || !pickedImage || saving || analyzing || analysis) return;
 
     const start = Date.now();
     setAnalyzing(true);
@@ -191,7 +192,7 @@ export function useJournal(token: string | null) {
     try {
       const result = await apiFetch(token, "/skin/analyze", {
         method: "POST",
-        body: JSON.stringify({ image_base64: pickedImage }),
+        body: JSON.stringify({ image_base64: pickedImage, consent_version: version }),
       });
 
       setAnalysis(result);
@@ -215,8 +216,10 @@ export function useJournal(token: string | null) {
       setEntries((previousEntries) =>
         previousEntries.filter((entry) => entry.tracking_id !== id)
       );
+      return true;
     } catch (e: any) {
       Alert.alert("Erreur", e.message);
+      return false;
     }
   };
 

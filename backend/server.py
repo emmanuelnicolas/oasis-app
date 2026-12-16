@@ -445,6 +445,7 @@ class SkinTrackingRequest(BaseModel):
     note: Optional[str] = ""
     image_base64: Optional[str] = ""
     
+    selfie_analysis_id: Optional[str] = None
     linked_products: List[str] = Field(default_factory=list)
 
 TrialMetric = Literal["hydration", "glow", "texture", "irritation", "breakouts", "redness"]
@@ -466,6 +467,7 @@ class ProductTrialReview(BaseModel):
 
 
 class SkinAnalysisRequest(BaseModel):
+    consent_version: Optional[str] = None
     image_base64: str
 
 
@@ -1420,11 +1422,73 @@ async def get_routines(user=Depends(get_current_user)):
 
 
 # ---------- AI Skin Analysis (Vision) ----------
+SELFIE_NOTICE = (
+    "Pour chaque analyse que vous lancez, OASIS envoie votre photo, votre type "
+    "de peau, votre sensibilité et vos préoccupations à Google Gemini pour "
+    "observer votre peau. OASIS conserve le résultat dans votre compte même "
+    "si vous fermez le Journal sans enregistrer. L’analyse est facultative. "
+    "Vous pouvez retirer votre accord pour les prochains envois et supprimer "
+    "vos résultats dans Profil."
+)
+SELFIE_VERSION = hashlib.sha256(SELFIE_NOTICE.encode()).hexdigest()
+
+
+class SelfieDecision(BaseModel):
+    version: str
+    choice: Literal["allow", "withdraw"]
+
+
+def selfie_status(user):
+    decision = user.get("selfie_consent") or {}
+    return {
+        "notice": SELFIE_NOTICE,
+        "version": SELFIE_VERSION,
+        "allowed": decision.get("choice") == "allow"
+        and decision.get("version") == SELFIE_VERSION,
+    }
+
+
+@api_router.get("/privacy/selfie")
+async def read_selfie_consent(response: Response, user=Depends(get_current_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return selfie_status(user)
+
+
+@api_router.put("/privacy/selfie")
+async def change_selfie_consent(payload: SelfieDecision, user=Depends(get_current_user)):
+    if payload.choice == "allow" and payload.version != SELFIE_VERSION:
+        raise HTTPException(409, "Information modifiée. Rouvrez cet écran.")
+    event = {"choice": payload.choice, "version": SELFIE_VERSION,
+             "notice": SELFIE_NOTICE, "at": now_utc()}
+    # Record the current choice and its history in one atomic user update.
+    changes = [{"selfie_consent.choice": {"$ne": payload.choice}}]
+    if payload.choice == "allow":
+        changes.append({"selfie_consent.version": {"$ne": SELFIE_VERSION}})
+    await db.users.update_one(
+        {"user_id": user["user_id"], "$or": changes},
+        {"$set": {"selfie_consent": event}, "$push": {"selfie_history": event}},
+    )
+    current = await db.users.find_one({"user_id": user["user_id"]}, {"selfie_consent": 1})
+    if not current:
+        raise HTTPException(401, "Session expirée.")
+    return selfie_status(current)
+
+
+@api_router.delete("/privacy/selfie/results")
+async def delete_selfie_results(user=Depends(get_current_user)):
+    # Keep usage counters independent of saved results.
+    owner = {"user_id": user["user_id"]}
+    result = await db.skin_analyses.delete_many(owner)
+    return {"deleted": result.deleted_count}
+
+
 @api_router.post("/skin/analyze")
 async def analyze_skin(
     payload: SkinAnalysisRequest,
     user=Depends(get_current_user)
 ):
+    if payload.consent_version != SELFIE_VERSION or not selfie_status(user)["allowed"]:
+        raise HTTPException(403, "Autorisez l’analyse Google Gemini dans la dernière version d’OASIS.")
     if not payload.image_base64:
         raise HTTPException(
             status_code=400,
@@ -3517,6 +3581,14 @@ async def add_skin_tracking(
                 "score": product.get("score")
             })
 
+    analysis_id = payload.selfie_analysis_id
+    if analysis_id:
+        owned = await db.skin_analyses.find_one(
+            {"user_id": user["user_id"], "analysis_id": analysis_id}, {"_id": 1}
+        )
+        if not owned:
+            analysis_id = None
+
     tracking_id = f"st_{uuid.uuid4().hex[:12]}"
 
     image_key = ""
@@ -3541,6 +3613,7 @@ async def add_skin_tracking(
 
         "note": payload.note or "",
 
+        "selfie_analysis_id": analysis_id,
         # Photo Storage V2
         "image_key": image_key,
 
@@ -3721,6 +3794,7 @@ async def delete_skin_tracking(
         {
             "_id": 1,
             "image_key": 1,
+            "selfie_analysis_id": 1,
         }
     )
 
@@ -3737,9 +3811,15 @@ async def delete_skin_tracking(
             delete_journal_photo, user["user_id"], tracking_id, image_key
         )
 
+    if tracking.get("selfie_analysis_id"):
+        await db.skin_analyses.delete_one({
+            "user_id": user["user_id"],
+            "analysis_id": tracking["selfie_analysis_id"],
+        })
+
     result = await db.skin_tracking.delete_one({
         "_id": tracking["_id"],
-        "image_key": image_key,
+            "image_key": image_key,
         "tracking_id": tracking_id,
         "user_id": user["user_id"]
     })

@@ -1,3 +1,4 @@
+import { SelfiePrivacy } from "../SelfiePrivacy";
 import React from "react";
 import {
   Modal,
@@ -38,7 +39,7 @@ type Props = {
   analysis: any;
   analyzing: boolean;
   saving: boolean;
-  onAnalyze: () => void;
+  onAnalyze: (version: string) => void;
   onSave: () => void;
 };
 
@@ -76,7 +77,7 @@ export function JournalModal({
         <View style={[styles.modalCard, { paddingBottom: bottomPadding }]}>
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>Nouvelle entrée</Text>
-            <TouchableOpacity onPress={onClose} testID="close-modal-btn">
+            <TouchableOpacity disabled={saving || analyzing} onPress={onClose} testID="close-modal-btn">
               <Ionicons name="close" size={24} color={colors.textPrimary} />
             </TouchableOpacity>
           </View>
@@ -148,43 +149,27 @@ export function JournalModal({
   </View>
 )}
 
+<View style={styles.privacyNotice}>
+  <Text style={styles.privacyNoticeTitle}>Votre journal</Text>
+  <Text style={styles.privacyNoticeText}>
+    Enregistrer conserve votre photo dans le Journal sans lancer d’analyse.
+  </Text>
+</View>
 <TouchableOpacity
   testID="save-journal-btn"
   style={styles.primaryBtn}
   onPress={onSave}
   disabled={saving || analyzing}
 >
-  {saving ? (
-    <ActivityIndicator color="#fff" />
-  ) : (
-    <Text style={styles.primaryBtnText}>Enregistrer</Text>
+  {saving ? <ActivityIndicator color="#fff" /> : (
+    <Text style={styles.primaryBtnText}>Enregistrer dans le Journal</Text>
   )}
 </TouchableOpacity>
 
-<View style={styles.privacyNotice}>
-  <Text style={styles.privacyNoticeTitle}>
-    Confidentialité
-  </Text>
-
-  <Text style={styles.privacyNoticeText}>
-  Si vous lancez une analyse, votre photo est transmise à notre
-  fournisseur IA pour la réaliser. Lorsque vous enregistrez cette
-  entrée, la photo est conservée dans votre Journal.
-</Text>
-</View>
-
-<TouchableOpacity
-  testID="analyze-btn"
-  style={styles.secondaryBtn}
-  onPress={onAnalyze}
-  disabled={analyzing}
->
-  {saving ? (
-    <ActivityIndicator color="#fff" />
-  ) : (
-    <Text style={styles.primaryBtnText}>Enregistrer</Text>
-  )}
-</TouchableOpacity>
+{analyzing && <ActivityIndicator color={colors.primary} />}
+{visible && pickedImage && !analysis && (
+  <SelfiePrivacy journal disabled={saving || analyzing} onAnalyze={onAnalyze} />
+)}
           </ScrollView>
         </View>
       </View>

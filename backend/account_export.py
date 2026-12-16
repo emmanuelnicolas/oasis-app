@@ -18,6 +18,7 @@ COLLECTIONS = (
 )
 PROFILE = (
     "user_id", "name", "email", "picture", "created_at", "last_active_at",
+    "selfie_consent", "selfie_history",
     "skin_profile", "profile_updated_at", "subscription",
 )
 _busy = set()
